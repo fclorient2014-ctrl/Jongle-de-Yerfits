@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Jonglage au Stade - Niveaux Avancés !</title>
+    <style>
+        body { 
+            margin: 0; 
+            background: #000; 
+            display: flex; 
+            justify-content: center; 
+            align-items: center; 
+            height: 100vh; 
+            font-family: Arial, sans-serif; 
+        }
+        canvas { 
+            border: 2px solid #fff; 
+            background: #000; 
+            cursor: none; 
+        }
+        #instructions { 
+            position: absolute; 
+            top: 10px; 
+            left: 10px; 
+            color: white; 
+            font-size: 14px; 
+            text-shadow: 1px 1px 2px #000; 
+        }
+    </style>
+</head>
+<body>
+    <canvas id="game" width="800" height="600"></canvas>
+    <div id="instructions">
+        ← → ou A D : Déplacer<br>
+        ESPACE : Rejouer<br>
+        Jongle le plus longtemps ! Niveaux auto !
+    </div>
+
+    <script>
+        const canvas = document.getElementById('game');
+        const ctx = canvas.getContext('2d');
+        const WIDTH = 800, HEIGHT = 600;
+
+        // AudioContext pour sons
+        let audioCtx;
+        try {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        } catch (e) {
+            console.log('Audio non supporté');
+        }
+
+        function playBoing(pitchMult = 1) {
+            if (!audioCtx) return;
+            const now = audioCtx.currentTime;
+            const osc = audioCtx.createOscillator();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(523.25 * pitchMult, now);
+            osc.frequency.exponentialRampToValueAtTime(329.63 * pitchMult, now + 0.1);
+            const gain = audioCtx.createGain();
+            gain.gain.setValueAtTime(0.4, now);
+            gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start(now);
+            osc.stop(now + 0.3);
+        }
+
+        function playLevelUp() {
+            playBoing(1.5); // Son plus aigu pour level up
+        }
+
+        // Variables jeu
+        let playerX = WIDTH / 2 - 40, playerY = HEIGHT - 180, playerSpeed = 8;
+        let playerImg = new Image(); playerImg.src = 'player.png';
+        let ready = false; playerImg.onload = () => ready = true;
+        const PLAYER_W = 80, PLAYER_H = 160;
+
+        let balls = [{x: WIDTH / 2, y: 200, vx: 0, vy: -15}]; // Multi-balles pour niveaux avancés
+        let BASE_GRAVITY = 0.7, BASE_BOUNCE = 0.85;
+        let score = 0, highscore = localStorage.getItem('juggleHigh') || 0;
+        let gameOver = false;
+        let maxLevelReached = 1;
+
+        // Effets
+        let particles = [];
+        let trails = []; // Un trail par balle
+        let shakeX = 0, shakeY = 0;
+
+        class Particle {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.vx = (Math.random() - 0.5) * 10;
+                this.vy = Math.random() * -8;
+                this.life = 1.0;
+                this.color = `hsl(${Math.random()*60 + 20}, 100%, 60%)`;
+            }
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vy += 0.3;
+                this.life -= 0.04;
+            }
+            draw() {
+                ctx.save();
+                ctx.globalAlpha = this.life;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.life * 6, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        // Contrôles
+        const keys = {};
+        window.addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+        window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+        // Calcul niveau (tous les 10 jonglages)
+        function getLevel() {
+            return Math.floor(score / 10) + 1;
+        }
+
+        // Reset
+        function reset() {
+            balls = [{x: WIDTH / 2, y: 200, vx: (Math.random() - 0.5) * 6, vy: -15}];
+            playerX = WIDTH / 2 - PLAYER_W / 2;
+            score = 0;
+            gameOver = false;
+            particles = []; trails = [];
+            maxLevelReached = 1;
+        }
+
+        // Spawn nouvelle balle (niveaux avancés)
+        function spawnNewBall() {
+            balls.push({
+                x: WIDTH / 2 + (Math.random() - 0.5) * 100,
+                y: 100,
+                vx: (Math.random() - 0.5) * 4,
+                vy: -12
+            });
+            playLevelUp();
+            for (let i = 0; i < 40; i++) particles.push(new Particle(WIDTH / 2, 150));
+        }
+
+        // Boucle principale
+        function loop() {
+            const level = getLevel();
+
+            // Update
+            if (!gameOver) {
+                // Joueur
+                if ((keys['arrowleft'] || keys['a']) && playerX > 0) playerX -= playerSpeed;
+                if ((keys['arrowright'] || keys['d']) && playerX < WIDTH - PLAYER_W) playerX += playerSpeed;
+
+                // Params dynamiques par niveau
+                let gravity = BASE_GRAVITY + (level - 1) * 0.08;
+                let bounce = -(BASE_BOUNCE - (level - 1) * 0.025); // Moins de rebond = plus dur
+                let ballSize = Math.max(25 - (level - 3) * 2, 15); // Plus petite à niv 4+
+                let wind = Math.sin(Date.now() * 0.001 + level) * 0.3 * (level / 5); // Vent turbulent
+
+                // Mise à jour balles
+                let juggledThisFrame = false;
+                balls.forEach((ball, index) => {
+                    // Physique
+                    ball.vy += gravity;
+                    ball.vx += wind;
+                    ball.x += ball.vx;
+                    ball.y += ball.vy;
+
+                    // Murs
+                    if (ball.x - ballSize < 0 || ball.x + ballSize > WIDTH) ball.vx *= -0.9;
+
+                    // Sol -> Game Over
+                    if (ball.y + ballSize > HEIGHT) {
+                        gameOver = true;
+                        if (score > highscore) {
+                            highscore = score;
+                            localStorage.setItem('juggleHigh', highscore);
+                        }
+                        maxLevelReached = level;
+                        return;
+                    }
+
+                    // Collision (technique : zone haute)
+                    const playerRect = {x: playerX, y: playerY, w: PLAYER_W, h: PLAYER_H * 0.4};
+                    const ballRect = {x: ball.x - ballSize, y: ball.y - ballSize, w: ballSize*2, h: ballSize*2};
+                    if (ballRect.x < playerRect.x + playerRect.w &&
+                        ballRect.x + ballRect.w > playerRect.x &&
+                        ballRect.y < playerRect.y + playerRect.h &&
+                        ballRect.y + ballRect.h > playerRect.y &&
+                        ball.vy > 0) {
+                        // Rebond !
+                        ball.vy *= bounce;
+                        ball.vx += (Math.random() - 0.5) * (6 + level);
+                        score++;
+                        juggledThisFrame = true;
+                        playBoing(1 + level * 0.1); // Pitch augmente
+                        // Effets
+                        for (let i = 0; i < 25 + level * 5; i++) particles.push(new Particle(ball.x, ball.y));
+                        shakeX = (Math.random() - 0.5) * (20 + level * 5);
+                        shakeY = Math.random() * -10;
+
+                        // Nouvelle balle tous les 20 jonglages (max 3)
+                        if (score % 20 === 0 && balls.length < 3) {
+                            spawnNewBall();
+                        }
+                    }
+
+                    // Trail par balle
+                    if (!trails[index]) trails[index] = [];
+                    trails[index].push({x: ball.x, y: ball.y});
+                    if (trails[index].length > 15) trails[index].shift();
+                });
+
+                // Particles
+                particles = particles.filter(p => {
+                    p.update();
+                    return p.life > 0;
+                });
+
+                // Shake fade
+                shakeX *= 0.9;
+                shakeY *= 0.9;
+            }
+
+            if (keys[' ']) reset();
+
+            // Draw
+            ctx.save();
+            ctx.translate(shakeX, shakeY);
+
+            // Stade
+            const skyGrad = ctx.createLinearGradient(0, 0, 0, HEIGHT/2);
+            skyGrad.addColorStop(0, '#87CEEB');
+            skyGrad.addColorStop(1, '#98D8E9');
+            ctx.fillStyle = skyGrad;
+            ctx.fillRect(0, 0, WIDTH, HEIGHT/2);
+
+            const grassGrad = ctx.createLinearGradient(0, HEIGHT/2, 0, HEIGHT);
+            grassGrad.addColorStop(0, '#228B22');
+            grassGrad.addColorStop(1, '#006400');
+            ctx.fillStyle = grassGrad;
+            ctx.fillRect(0, HEIGHT/2, WIDTH, HEIGHT/2);
+
+            // Tribunes + foule animée (plus intense avec niveau)
+            ctx.fillStyle = '#A9A9A9';
+            ctx.fillRect(0, 0, 130, HEIGHT/2);
+            ctx.fillRect(WIDTH - 130, 0, 130, HEIGHT/2);
+            for (let i = 0; i < 800 + level * 100; i++) {
+                const x = Math.random() < 0.5 ? Math.random()*120 + 10 : WIDTH - 120 - Math.random()*120;
+                const y = 20 + Math.random() * (HEIGHT/2 - 40);
+                const hue = (Date.now() * 0.001 + i * level) % 360;
+                ctx.fillStyle = `hsl(${hue}, 50%, 60%)`;
+                ctx.beginPath();
+                ctx.arc(x, y, 3 + Math.sin(Date.now() * 0.01 + i) * 1.5, 0, Math.PI*2);
+                ctx.fill();
+            }
+
+            // Trails
+            trails.forEach((trail, index) => {
+                if (trail) {
+                    for (let i = 0; i < trail.length; i++) {
+                        ctx.save();
+                        ctx.globalAlpha = i / trail.length * 0.6;
+                        ctx.fillStyle = '#AAA';
+                        ctx.beginPath();
+                        ctx.arc(trail[i].x, trail[i].y, balls[index]?.size || 15 * (i / trail.length), 0, Math.PI*2);
+                        ctx.fill();
+                        ctx.restore();
+                    }
+                }
+            });
+
+            // Particles
+            particles.forEach(p => p.draw());
+
+            // Joueur
+            if (ready) {
+                ctx.drawImage(playerImg, playerX, playerY, PLAYER_W, PLAYER_H);
+            } else {
+                ctx.fillStyle = '#000';
+                ctx.fillRect(playerX, playerY, PLAYER_W, PLAYER_H);
+            }
+
+            // Balles (taille dynamique)
+            balls.forEach(ball => {
+                const ballSize = Math.max(25 - (getLevel() - 3) * 2, 15);
+                ctx.fillStyle = '#C0C0C0';
+                ctx.shadowBlur = 10 + getLevel();
+                ctx.shadowColor = '#FFF';
+                ctx.beginPath();
+                ctx.arc(ball.x, ball.y, ballSize, 0, Math.PI*2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+                ctx.strokeStyle = '#888';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            });
+
+            ctx.restore();
+
+            // UI
+            ctx.fillStyle = 'white';
+            ctx.font = 'bold 48px Arial';
+            ctx.textAlign = 'left';
+            ctx.shadowColor = 'black';
+            ctx.shadowBlur = 4;
+            ctx.fillText(`Jonglages: ${score}`, 20, 60);
+            ctx.font = 'bold 36px Arial';
+            ctx.fillText(`Niveau: ${getLevel()}`, 20, 110);
+
+            if (score > highscore - 10) {
+                ctx.font = 'bold 32px Arial';
+                ctx.fillText(`Record: ${highscore}`, WIDTH/2, 60);
+            }
+
+            if (gameOver) {
+                ctx.textAlign = 'center';
+                ctx.font = 'bold 42px Arial';
+                ctx.fillText(`GAME OVER!`, WIDTH/2, HEIGHT/2 - 30);
+                ctx.font = 'bold 36px Arial';
+                ctx.fillText(`${score} jonglages`, WIDTH/2, HEIGHT/2 + 20);
+                ctx.font = 'bold 32px Arial';
+                ctx.fillText(`Niveau max: ${maxLevelReached}`, WIDTH/2, HEIGHT/2 + 60);
+                ctx.font = 'bold 28px Arial';
+                ctx.fillText('ESPACE pour rejouer', WIDTH/2, HEIGHT/2 + 110);
+            }
+
+            ctx.shadowBlur = 0;
+            ctx.textAlign = 'left';
+
+            requestAnimationFrame(loop);
+        }
+
+        loop();
+    </script>
+</body>
+</html>
